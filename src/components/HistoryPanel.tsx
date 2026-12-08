@@ -10,6 +10,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { AnalysisResult, QrCategory, RiskLevel } from '../domain/models';
+import { filterHistoryResults } from '../domain/useCases';
 
 interface HistoryPanelProps {
   items: AnalysisResult[];
@@ -31,19 +32,10 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
   const [riskFilter, setRiskFilter] = useState<'ALL' | RiskLevel>('ALL');
   const [confirmClear, setConfirmClear] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((item) => {
-      if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
-      if (riskFilter !== 'ALL' && item.riskLevel !== riskFilter) return false;
-      if (!q) return true;
-      return (
-        item.summary.toLowerCase().includes(q) ||
-        item.rawContent.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
-      );
-    });
-  }, [items, query, categoryFilter, riskFilter]);
+  const filtered = useMemo(
+    () => filterHistoryResults(items, query, categoryFilter, riskFilter),
+    [items, query, categoryFilter, riskFilter],
+  );
 
   return (
     <div className="space-y-6">
@@ -129,7 +121,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by risk level">
-            {(['ALL', 'SAFE', 'SUSPICIOUS', 'DANGEROUS'] as const).map((risk) => (
+            {(['ALL', 'LOW_RISK', 'SUSPICIOUS', 'DANGEROUS'] as const).map((risk) => (
               <button
                 key={risk}
                 type="button"
@@ -140,7 +132,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     : 'bg-white/75 dark:bg-[#18161D] text-[#141413] dark:text-[#F4EFE6] border border-[#141413]/20 dark:border-white/15'
                 }`}
               >
-                {risk === 'ALL' ? 'All risk levels' : risk}
+                {risk === 'ALL' ? 'All risk levels' : risk === 'LOW_RISK' ? 'LOW RISK' : risk}
               </button>
             ))}
           </div>
@@ -176,13 +168,13 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
             const CatIcon =
               item.category === 'PAYMENT' ? CreditCard : item.category === 'WIFI' ? Wifi : Link2;
             const RiskIcon =
-              item.riskLevel === 'SAFE'
+              item.riskLevel === 'LOW_RISK'
                 ? ShieldCheck
                 : item.riskLevel === 'SUSPICIOUS'
                   ? TriangleAlert
                   : ShieldAlert;
             const cardTint =
-              item.riskLevel === 'SAFE'
+              item.riskLevel === 'LOW_RISK'
                 ? 'bg-[#D9F7E8] dark:bg-[#1A3327]'
                 : item.riskLevel === 'SUSPICIOUS'
                   ? 'bg-[#FDF09E] dark:bg-[#3A3118]'
@@ -205,7 +197,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#141413]/75 dark:text-[#F4EFE6]/75">
                       <span className="inline-flex items-center gap-1">
                         <RiskIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{item.riskLevel}</span>
+                        <span>{item.riskLevel === 'LOW_RISK' ? 'LOW RISK' : item.riskLevel}</span>
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{item.threatScore}%</span>

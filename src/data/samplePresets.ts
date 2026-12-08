@@ -5,7 +5,7 @@ export interface SampleQrPreset {
   title: string;
   subtitle: string;
   categoryLabel: 'Payment' | 'Wi-Fi' | 'Link';
-  verdictHint: 'Safe' | 'Suspicious' | 'Dangerous';
+  verdictHint: 'Low Risk' | 'Suspicious' | 'Dangerous';
   cardTint: 'lilac' | 'yellow' | 'pink' | 'mint' | 'blue';
   payload: string;
   wifiEnvironment?: WifiEnvironmentScan;
@@ -17,7 +17,7 @@ export const SAMPLE_PRESETS: SampleQrPreset[] = [
     title: 'Coffee Shop UPI',
     subtitle: 'Verified handle & matching merchant name',
     categoryLabel: 'Payment',
-    verdictHint: 'Safe',
+    verdictHint: 'Low Risk',
     cardTint: 'mint',
     payload: 'upi://pay?pa=bluebottle@okicici&pn=Blue%20Bottle%20Coffee&am=180&cu=INR&tn=Latte%20Order&mc=5814',
   },
@@ -35,7 +35,7 @@ export const SAMPLE_PRESETS: SampleQrPreset[] = [
     title: 'Studio WPA3 Wi-Fi',
     subtitle: 'Strong encryption & normal signal nearby',
     categoryLabel: 'Wi-Fi',
-    verdictHint: 'Safe',
+    verdictHint: 'Low Risk',
     cardTint: 'blue',
     payload: 'WIFI:T:WPA3;S:KotoDesignStudio;P:Studio2026Secure!;H:false;;',
     wifiEnvironment: {
@@ -44,7 +44,7 @@ export const SAMPLE_PRESETS: SampleQrPreset[] = [
       nearbySecurityMismatch: false,
       evilTwinDetected: false,
       permissionGranted: true,
-      note: 'Simulated Android WifiManager match: WPA3-SAE verified on single BSSID (-52 dBm).',
+      note: 'Simulated nearby Wi-Fi scan: WPA3-SAE verified on single BSSID (-52 dBm).',
     },
   },
   {
@@ -61,17 +61,17 @@ export const SAMPLE_PRESETS: SampleQrPreset[] = [
       nearbySecurityMismatch: false,
       evilTwinDetected: true,
       permissionGranted: true,
-      note: 'Simulated Android WifiManager match: 2 BSSIDs found for Airport_Free_Guest with mismatched security.',
+      note: 'Simulated nearby Wi-Fi scan: 2 BSSIDs found for Airport_Free_Guest with mismatched security.',
     },
   },
   {
-    id: 'safe-url',
-    title: 'Official Docs Link',
-    subtitle: 'Clean HTTPS domain with zero risk flags',
+    id: 'github-url',
+    title: 'GitHub Repository Link',
+    subtitle: 'Shared code host flagged for unverified author',
     categoryLabel: 'Link',
-    verdictHint: 'Safe',
+    verdictHint: 'Low Risk',
     cardTint: 'lilac',
-    payload: 'https://developer.android.com/jetpack/compose',
+    payload: 'https://github.com/vinitgadiya19-lang/Qr-Scan',
   },
   {
     id: 'phish-url',

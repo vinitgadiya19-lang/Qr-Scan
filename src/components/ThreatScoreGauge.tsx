@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { ShieldWording } from '../domain/constants';
 import { RiskLevel } from '../domain/models';
 
 interface ThreatScoreGaugeProps {
@@ -17,22 +18,22 @@ const RISK_META: Record<
     Icon: React.ComponentType<{ className?: string }>;
   }
 > = {
-  SAFE: {
-    label: 'SAFE',
+  LOW_RISK: {
+    label: ShieldWording.LOW_RISK_LABEL,
     stroke: '#15803D',
     cardBg: 'bg-[#D9F7E8] dark:bg-[#1A3327]',
     textColor: 'text-[#14532D] dark:text-[#A7F3D0]',
     Icon: ShieldCheck,
   },
   SUSPICIOUS: {
-    label: 'SUSPICIOUS',
+    label: ShieldWording.SUSPICIOUS_LABEL,
     stroke: '#B45309',
     cardBg: 'bg-[#FDF09E] dark:bg-[#3A3118]',
     textColor: 'text-[#78350F] dark:text-[#FDE68A]',
     Icon: TriangleAlert,
   },
   DANGEROUS: {
-    label: 'DANGEROUS',
+    label: ShieldWording.DANGEROUS_LABEL,
     stroke: '#BE123C',
     cardBg: 'bg-[#FCE1EE] dark:bg-[#3E1D2B]',
     textColor: 'text-[#881337] dark:text-[#FECDD3]',
@@ -97,7 +98,7 @@ export const ThreatScoreGauge: React.FC<ThreatScoreGaugeProps> = ({ score, riskL
         <span>{meta.label}</span>
       </div>
       <p className="text-xs text-[#141413]/70 dark:text-[#F4EFE6]/70 mt-1">
-        Threat Score · Safe 0–24% · Caution 25–49% · Blocked 50%+
+        Threat Score · Low risk 5–24% · Caution 25–49% · Blocked 50%+
       </p>
     </div>
   );

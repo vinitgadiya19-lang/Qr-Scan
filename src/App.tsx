@@ -11,7 +11,6 @@ import { SafetyScorecard } from './components/SafetyScorecard';
 import { ScannerPanel } from './components/ScannerPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import {
-  DEFAULT_SETTINGS,
   loadHistory,
   loadSettings,
   saveHistory,
@@ -19,24 +18,20 @@ import {
   triggerHapticFeedback,
 } from './data/storage';
 import { analyzeQrCode } from './domain/analyzeQr';
-import {
-  AnalysisResult,
-  AppSettings,
-  RiskThresholds,
-  ScanSource,
-  WifiEnvironmentScan,
-} from './domain/models';
+import { AnalysisResult, AppSettings, ScanSource, WifiEnvironmentScan } from './domain/models';
+import { isScoreBlocked } from './domain/useCases';
 
 type AppTab = 'SCAN' | 'HISTORY' | 'SETTINGS';
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [history, setHistory] = useState<AnalysisResult[]>(() =>
-    loadHistory(DEFAULT_SETTINGS.historyRetentionDays),
+    loadHistory(settings.historyRetentionDays),
   );
   const [activeTab, setActiveTab] = useState<AppTab>('SCAN');
   const [activeResult, setActiveResult] = useState<AnalysisResult | null>(null);
-  const [familyMode, setFamilyMode] = useState<boolean>(() => loadSettings().familyModeDefault);
+  const [familyMode, setFamilyMode] = useState<boolean>(() => settings.familyModeDefault);
+  const [checksExpanded, setChecksExpanded] = useState<boolean>(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -57,11 +52,12 @@ export default function App() {
       const analysis = analyzeQrCode(rawContent, source, wifiEnv);
       setActiveResult(analysis);
       setFamilyMode(settings.familyModeDefault);
+      setChecksExpanded(false);
       setActiveTab('SCAN');
 
       triggerHapticFeedback(
         settings.hapticFeedback,
-        analysis.threatScore >= RiskThresholds.DANGEROUS_MIN ? 'alert' : 'light',
+        isScoreBlocked(analysis.threatScore) ? 'alert' : 'light',
       );
 
       setHistory((prev) => {
@@ -221,6 +217,8 @@ export default function App() {
               <SafetyScorecard
                 result={activeResult}
                 familyMode={familyMode}
+                checksExpanded={checksExpanded}
+                onToggleChecksExpanded={() => setChecksExpanded((prev) => !prev)}
                 onToggleFamilyMode={() => setFamilyMode((prev) => !prev)}
                 onScanAnother={() => setActiveResult(null)}
                 onReanalyzeWifiEnv={handleReanalyzeWifi}
@@ -235,6 +233,7 @@ export default function App() {
               onSelectResult={(res) => {
                 setActiveResult(res);
                 setFamilyMode(settings.familyModeDefault);
+                setChecksExpanded(false);
                 setActiveTab('SCAN');
               }}
               onDeleteItem={handleDeleteHistoryItem}

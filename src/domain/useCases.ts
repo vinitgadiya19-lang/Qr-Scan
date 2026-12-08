@@ -1,11 +1,13 @@
+import { RiskThresholds, ShieldWording } from './constants';
 import {
   ActionAvailability,
   AnalysisResult,
   FamilyVerdict,
-  FindingSeverity,
   QrCategory,
   RiskLevel,
-  RiskThresholds,
+  RuleResult,
+  RuleStatus,
+  ScanSource,
   ThreatContext,
   ThreatFinding,
 } from './models';
@@ -23,8 +25,8 @@ export function classifyQr(rawInput: string): QrCategory {
 }
 
 export function determineRiskLevel(threatScore: number): RiskLevel {
-  if (threatScore <= RiskThresholds.SAFE_MAX) {
-    return 'SAFE';
+  if (threatScore <= RiskThresholds.LOW_RISK_MAX) {
+    return 'LOW_RISK';
   }
   if (threatScore <= RiskThresholds.SUSPICIOUS_MAX) {
     return 'SUSPICIOUS';
@@ -32,16 +34,20 @@ export function determineRiskLevel(threatScore: number): RiskLevel {
   return 'DANGEROUS';
 }
 
+/**
+ * Clamps every scan's displayed score to [MIN_DISPLAYED_SCORE..MAX_SCORE]
+ * so 0% is never shown as a false safety guarantee.
+ */
 export function calculateSafetyScore(findings: ThreatFinding[]): number {
   const total = findings.reduce((sum, item) => sum + item.points, 0);
-  return Math.max(0, Math.min(RiskThresholds.MAX_SCORE, total));
+  return Math.max(RiskThresholds.MIN_DISPLAYED_SCORE, Math.min(RiskThresholds.MAX_SCORE, total));
 }
 
-/**
- * Strict domain business rule for action gating:
- * < 50% -> Action enabled
- * >= 50% -> Action disabled and blocked with clear explanation
- */
+/** Single domain gate for the 50% threshold rule used across analyzers and UI. */
+export function isScoreBlocked(threatScore: number): boolean {
+  return threatScore >= RiskThresholds.DANGEROUS_MIN;
+}
+
 export function determineActionAvailability(
   category: QrCategory,
   threatScore: number,
@@ -53,7 +59,7 @@ export function determineActionAvailability(
         ? 'Connect'
         : 'Open link';
 
-  if (threatScore < RiskThresholds.DANGEROUS_MIN) {
+  if (!isScoreBlocked(threatScore)) {
     return {
       isAllowed: true,
       actionLabel: label,
@@ -68,19 +74,117 @@ export function determineActionAvailability(
   };
 }
 
-const SEVERITY_ORDER: Record<FindingSeverity, number> = {
-  CRITICAL: 4,
-  HIGH: 3,
-  MEDIUM: 2,
-  LOW: 1,
+const RULE_STATUS_RANK: Record<RuleStatus, number> = {
+  FAILED: 0,
+  WARNING: 1,
+  PASSED: 2,
 };
 
-function formatReasonList(titles: string[]): string {
-  const cleaned = titles.map((t) => t.charAt(0).toLowerCase() + t.slice(1));
-  if (cleaned.length === 0) return '';
-  if (cleaned.length === 1) return cleaned[0];
-  if (cleaned.length === 2) return `${cleaned[0]} and ${cleaned[1]}`;
-  return `${cleaned.slice(0, -1).join(', ')}, and ${cleaned[cleaned.length - 1]}`;
+export function sortRuleResults(ruleResults: RuleResult[]): RuleResult[] {
+  return [...ruleResults].sort((a, b) => RULE_STATUS_RANK[a.status] - RULE_STATUS_RANK[b.status]);
+}
+
+function formatScanSummaryHeadline(
+  riskLevel: RiskLevel,
+  threatScore: number,
+  ruleResults: RuleResult[],
+): string {
+  const failedCount = ruleResults.filter((r) => r.status === 'FAILED').length;
+  const warningCount = ruleResults.filter((r) => r.status === 'WARNING').length;
+  const passedCount = ruleResults.filter((r) => r.status === 'PASSED').length;
+
+  const tierText =
+    riskLevel === 'LOW_RISK'
+      ? 'Low risk'
+      : riskLevel === 'SUSPICIOUS'
+        ? 'Suspicious'
+        : 'Dangerous';
+
+  const parts: string[] = [];
+  if (failedCount > 0) parts.push(`${failedCount} failed`);
+  if (warningCount > 0) parts.push(`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`);
+  parts.push(`${passedCount} ${passedCount === 1 ? 'check' : 'checks'} passed`);
+
+  return `${tierText} (${threatScore}%) - ${parts.join(', ')}`;
+}
+
+function buildActionableAdvice(
+  category: QrCategory,
+  riskLevel: RiskLevel,
+  findings: ThreatFinding[],
+  source: ScanSource,
+): string[] {
+  const advice: string[] = [];
+  const findingIds = new Set(findings.map((f) => f.id));
+
+  if (findings.length === 0) {
+    advice.push(ShieldWording.NO_SCANNER_GUARANTEE);
+    if (source === 'CAMERA') {
+      advice.push(ShieldWording.PHYSICAL_STICKER_TIP);
+    }
+    return advice;
+  }
+
+  if (findingIds.has('url_user_content_platform')) {
+    const platformFinding = findings.find((f) => f.id === 'url_user_content_platform');
+    const platformName =
+      platformFinding?.title.replace('User-published content on ', '') ?? 'this platform';
+    advice.push(
+      `Check who gave you this QR, because anyone can publish on ${platformName}.`,
+    );
+    if (
+      platformFinding?.explanation.includes('download') ||
+      findingIds.has('url_executable_download')
+    ) {
+      advice.push('Do not download or run files from this page.');
+    }
+    if (platformFinding?.explanation.includes('credential') || findingIds.has('url_phishing_keywords')) {
+      advice.push('Never enter passwords, OTPs, or personal details on user-hosted pages.');
+    }
+  }
+
+  if (findingIds.has('url_executable_download') && !advice.some((a) => a.includes('download'))) {
+    advice.push('Do not download or install APK or executable files from a QR link.');
+  }
+  if (findingIds.has('url_brand_lookalike') || findingIds.has('url_punycode')) {
+    advice.push('Type the organization’s official website address yourself instead of using this QR.');
+  }
+  if (findingIds.has('url_cleartext_http')) {
+    advice.push('Avoid entering passwords or payment details on unencrypted HTTP pages.');
+  }
+  if (findingIds.has('url_shortener')) {
+    advice.push('Confirm the full destination URL with the sender before tapping a shortened link.');
+  }
+
+  if (category === 'PAYMENT') {
+    if (riskLevel === 'DANGEROUS') {
+      advice.push('Do not enter your UPI PIN or approve any payment request from this code.');
+      advice.push(
+        'Remember: you never scan a QR code to receive money — it only deducts money.',
+      );
+    } else {
+      advice.push('Verify the recipient name and exact amount with the merchant before paying.');
+    }
+  } else if (category === 'WIFI') {
+    if (riskLevel === 'DANGEROUS' || findingIds.has('wifi_open_network')) {
+      advice.push('Do not join this Wi-Fi network; use mobile data for anything sensitive.');
+      advice.push('Confirm the exact official network name and security with venue staff.');
+    } else {
+      advice.push('Confirm this is the venue’s genuine network before connecting.');
+    }
+  }
+
+  if (riskLevel === 'LOW_RISK') {
+    advice.push(ShieldWording.NO_SCANNER_GUARANTEE);
+  } else if (advice.length === 0) {
+    advice.push('Verify the source independently before taking any action on this QR.');
+  }
+
+  if (source === 'CAMERA') {
+    advice.push(ShieldWording.PHYSICAL_STICKER_TIP);
+  }
+
+  return Array.from(new Set(advice));
 }
 
 export function buildThreatContext(
@@ -88,114 +192,94 @@ export function buildThreatContext(
   riskLevel: RiskLevel,
   threatScore: number,
   findings: ThreatFinding[],
+  ruleResults: RuleResult[],
+  source: ScanSource,
 ): ThreatContext {
-  const sorted = [...findings].sort(
-    (a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || b.points - a.points,
-  );
-  const topReasons = formatReasonList(sorted.slice(0, 3).map((f) => f.title));
-  const categorySubject =
-    category === 'PAYMENT'
-      ? 'payment QR code'
-      : category === 'WIFI'
-        ? 'Wi-Fi QR code'
-        : 'QR code';
+  const sortedRules = sortRuleResults(ruleResults);
+  const headline = formatScanSummaryHeadline(riskLevel, threatScore, sortedRules);
+
+  const flaggedRules = sortedRules.filter((r) => r.status !== 'PASSED');
+  let whyFlagged: string;
 
   if (riskLevel === 'DANGEROUS') {
-    const whyFlagged = topReasons
-      ? `This ${categorySubject} was classified as dangerous (${threatScore}%) because our on-device checks flagged ${topReasons}. Combined, these signals strongly match known scam, interception, or malware patterns, so the action button has been locked.`
-      : `This ${categorySubject} reached a ${threatScore}% threat score (at or above the ${RiskThresholds.DANGEROUS_MIN}% safety cutoff) and has been blocked for your protection.`;
-
-    const actionableAdvice =
-      category === 'PAYMENT'
-        ? [
-            'Do not enter your UPI PIN or approve any payment request from this code.',
-            'Remember: you never scan a QR code to receive money — it only deducts money from your account.',
-            'Confirm the recipient through an official phone number or in person before paying.',
-          ]
-        : category === 'WIFI'
-          ? [
-              'Do not join this Wi-Fi network; switch to cellular mobile data for anything sensitive.',
-              'Ask venue staff to confirm the exact official network name and password in person.',
-              'If your phone previously saved a network with this name, remove it from saved networks.',
-            ]
-          : [
-              'Close this scan immediately without visiting the link or downloading any files.',
-              'Never enter passwords, bank details, or one-time codes after scanning an untrusted QR.',
-              'If you need to reach this service, type its official web address yourself in a browser.',
-            ];
-
-    return {
-      headline: `Why this ${categorySubject} is dangerous`,
-      whyFlagged,
-      actionableAdvice,
-    };
+    const reasons = flaggedRules
+      .slice(0, 3)
+      .map((r) => `${r.title} (${r.explanation})`)
+      .join('; ');
+    whyFlagged = `Classified as dangerous (${threatScore}%): ${reasons}. Because the threat score is 50% or higher, the action button is locked.`;
+  } else if (riskLevel === 'SUSPICIOUS') {
+    const reasons = flaggedRules
+      .slice(0, 3)
+      .map((r) => `${r.title} (${r.explanation})`)
+      .join('; ');
+    whyFlagged = `Marked suspicious (${threatScore}%): ${reasons}. Review each check below before deciding whether to proceed.`;
+  } else if (flaggedRules.length > 0) {
+    const reasons = flaggedRules
+      .map((r) => `${r.title}: ${r.explanation}`)
+      .join('; ');
+    whyFlagged = `${ShieldWording.NO_KNOWN_THREATS} ${reasons}. ${ShieldWording.NO_SCANNER_GUARANTEE}`;
+  } else {
+    whyFlagged = `${ShieldWording.NO_KNOWN_THREATS} ${ShieldWording.NO_SCANNER_GUARANTEE}`;
   }
-
-  if (riskLevel === 'SUSPICIOUS') {
-    const whyFlagged = topReasons
-      ? `This ${categorySubject} was marked suspicious (${threatScore}%) because it triggered cautionary checks for ${topReasons}. While it is below the 50% block threshold, there is enough unusual behavior to double-check before acting.`
-      : `This ${categorySubject} scored ${threatScore}%, placing it in the caution range (${RiskThresholds.SAFE_MAX + 1}%–${RiskThresholds.SUSPICIOUS_MAX}%).`;
-
-    const actionableAdvice =
-      category === 'PAYMENT'
-        ? [
-            'Verify the displayed recipient name and exact amount with the merchant before paying.',
-            'Cancel immediately if anyone told you scanning this code will deposit money.',
-          ]
-        : category === 'WIFI'
-          ? [
-              'Confirm with staff that this is their genuine guest network before connecting.',
-              'Avoid logging into banking or email apps while connected to an unverified hotspot.',
-            ]
-          : [
-              'Inspect the destination web address carefully for misspellings before signing in.',
-              'Prefer navigating to the organization’s official website directly instead of following the QR.',
-            ];
-
-    return {
-      headline: `Why caution is advised`,
-      whyFlagged,
-      actionableAdvice,
-    };
-  }
-
-  const whyFlagged = topReasons
-    ? `This ${categorySubject} scored ${threatScore}% (safe range 0–${RiskThresholds.SAFE_MAX}%), with only a minor informational note for ${topReasons}.`
-    : `This ${categorySubject} passed every on-device security rule with a ${threatScore}% threat score and no warning signs detected.`;
-
-  const actionableAdvice =
-    category === 'PAYMENT'
-      ? [
-          'Still glance at the recipient name and amount inside your UPI app before entering your PIN.',
-        ]
-      : category === 'WIFI'
-        ? [
-            'Verify the network name matches what the venue or host posted before connecting.',
-          ]
-        : [
-            'Check that the QR sticker has not been physically pasted over another sign before proceeding.',
-          ];
 
   return {
-    headline: 'Why this scan looks safe',
+    headline,
     whyFlagged,
-    actionableAdvice,
+    actionableAdvice: buildActionableAdvice(category, riskLevel, findings, source),
   };
 }
 
+export function formatScanSourceLabel(source: ScanSource): string {
+  switch (source) {
+    case 'CAMERA':
+      return 'Camera scan';
+    case 'UPLOAD':
+      return 'Uploaded image';
+    case 'SAMPLE':
+      return 'Demo data';
+  }
+}
+
+export function formatActionReadyMessage(result: AnalysisResult): string {
+  if (result.parsed.kind === 'URL') {
+    return `Below ${RiskThresholds.DANGEROUS_MIN}% threat threshold. Destination ready: ${result.parsed.normalizedUrl}`;
+  }
+  if (result.parsed.kind === 'PAYMENT') {
+    return `Payment intent ready for your UPI app: ${result.parsed.payeeName ?? result.parsed.payeeAddress ?? 'Recipient'}`;
+  }
+  if (result.parsed.kind === 'WIFI') {
+    return `Wi-Fi credentials ready to connect to "${result.parsed.ssid ?? 'Network'}" (${result.parsed.securityType}).`;
+  }
+  return `Content ready: ${result.rawContent}`;
+}
+
+export function filterHistoryResults(
+  items: AnalysisResult[],
+  query: string,
+  categoryFilter: 'ALL' | QrCategory,
+  riskFilter: 'ALL' | RiskLevel,
+): AnalysisResult[] {
+  const q = query.trim().toLowerCase();
+  return items.filter((item) => {
+    if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
+    if (riskFilter !== 'ALL' && item.riskLevel !== riskFilter) return false;
+    if (!q) return true;
+    return (
+      item.summary.toLowerCase().includes(q) ||
+      item.rawContent.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q)
+    );
+  });
+}
+
 export function mapToFamilyVerdict(result: AnalysisResult): FamilyVerdict {
-  if (result.riskLevel === 'SAFE') {
-    const sentence =
-      result.category === 'PAYMENT'
-        ? 'Safe to pay — remember you only scan to send money, never to receive it.'
-        : result.category === 'WIFI'
-          ? 'Safe to connect to this Wi-Fi network.'
-          : 'Safe to open.';
+  if (result.riskLevel === 'LOW_RISK') {
+    const sentence = ShieldWording.FAMILY_GREEN_SENTENCE;
     return {
       tone: 'GREEN',
-      headline: 'Looks safe',
+      headline: 'No warnings found',
       sentence,
-      spokenText: `Looks safe. ${sentence}`,
+      spokenText: `No warnings found. ${sentence}`,
     };
   }
 

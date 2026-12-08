@@ -1,17 +1,12 @@
-export const RiskThresholds = {
-  SAFE_MAX: 24,
-  SUSPICIOUS_MAX: 49,
-  DANGEROUS_MIN: 50,
-  MAX_SCORE: 100,
-} as const;
-
 export type QrCategory = 'PAYMENT' | 'WIFI' | 'OTHER';
 
-export type RiskLevel = 'SAFE' | 'SUSPICIOUS' | 'DANGEROUS';
+export type RiskLevel = 'LOW_RISK' | 'SUSPICIOUS' | 'DANGEROUS';
 
-export type FindingSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type FindingSeverity = 'INFO' | 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
-export type ScanSource = 'CAMERA' | 'GALLERY' | 'SAMPLE';
+export type ScanSource = 'CAMERA' | 'UPLOAD' | 'SAMPLE';
+
+export type RuleStatus = 'FAILED' | 'WARNING' | 'PASSED';
 
 export interface ThreatFinding {
   id: string;
@@ -19,6 +14,14 @@ export interface ThreatFinding {
   explanation: string;
   severity: FindingSeverity;
   points: number;
+}
+
+export interface RuleResult {
+  ruleId: string;
+  title: string;
+  status: RuleStatus;
+  explanation: string;
+  penalty: number;
 }
 
 export interface PaymentQrData {
@@ -114,6 +117,7 @@ export interface AnalysisResult {
   threatScore: number;
   riskLevel: RiskLevel;
   findings: ThreatFinding[];
+  ruleResults: RuleResult[];
   threatContext: ThreatContext;
   actionAvailability: ActionAvailability;
   wifiEnvironment?: WifiEnvironmentScan;
@@ -131,5 +135,7 @@ export interface AppSettings {
 
 export interface ThreatRule<T> {
   readonly id: string;
+  readonly ruleName: string;
   evaluate(data: T, context?: WifiEnvironmentScan): ThreatFinding | null;
+  describeCheck(data: T, finding: ThreatFinding | null, context?: WifiEnvironmentScan): RuleResult;
 }

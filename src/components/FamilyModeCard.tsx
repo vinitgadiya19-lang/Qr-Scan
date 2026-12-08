@@ -21,7 +21,7 @@ const TONE_STYLES = {
   GREEN: {
     card: 'bg-[#D9F7E8] dark:bg-[#1A3327]',
     badge: 'bg-[#15803D] text-white',
-    label: 'GREEN · SAFE',
+    label: 'GREEN · LOW RISK',
     Icon: CheckCircle2,
   },
   YELLOW: {

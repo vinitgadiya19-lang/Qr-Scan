@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CameraOff,
@@ -8,9 +8,10 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { decodeQrFromImageFile, decodeQrFromVideoFrame, generateQrDataUrl } from '../data/qrDecoder';
+import { decodeQrFromImageFile, generateQrDataUrl } from '../data/qrDecoder';
 import { SAMPLE_PRESETS, SampleQrPreset } from '../data/samplePresets';
 import { ScanSource, WifiEnvironmentScan } from '../domain/models';
+import { useQrCameraScanner } from '../hooks/useQrCameraScanner';
 
 interface ScannerPanelProps {
   onQrDecoded: (
@@ -29,17 +30,26 @@ const TINT_CLASSES: Record<SampleQrPreset['cardTint'], string> = {
 };
 
 export const ScannerPanel: React.FC<ScannerPanelProps> = ({ onQrDecoded }) => {
-  const [cameraActive, setCameraActive] = useState(false);
   const [cameraRationaleOpen, setCameraRationaleOpen] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [manualInput, setManualInput] = useState('');
   const [previewQrMap, setPreviewQrMap] = useState<Record<string, string>>({});
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCameraDecoded = useCallback(
+    (decoded: string) => onQrDecoded(decoded, 'CAMERA'),
+    [onQrDecoded],
+  );
+
+  const {
+    cameraActive,
+    cameraError,
+    videoRef,
+    canvasRef,
+    startScanning,
+    stopScanning,
+  } = useQrCameraScanner(handleCameraDecoded);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,82 +58,19 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({ onQrDecoded }) => {
         const url = await generateQrDataUrl(preset.payload);
         return [preset.id, url] as const;
       }),
-    ).then((entries) => {
-      if (!cancelled) {
-        setPreviewQrMap(Object.fromEntries(entries));
-      }
-    });
+    )
+      .then((entries) => {
+        if (!cancelled) {
+          setPreviewQrMap(Object.fromEntries(entries));
+        }
+      })
+      .catch((err) => {
+        console.warn('Failed to render sample QR thumbnails:', err);
+      });
     return () => {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    if (!cameraActive) {
-      stopCameraStream();
-      return;
-    }
-
-    let rafId = 0;
-    let mounted = true;
-
-    async function startCamera() {
-      setCameraError(null);
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('Camera access is not supported in this browser.');
-        }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
-          audio: false,
-        });
-        if (!mounted) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-
-        const tick = () => {
-          if (!mounted || !videoRef.current || !canvasRef.current) return;
-          const decoded = decodeQrFromVideoFrame(videoRef.current, canvasRef.current);
-          if (decoded) {
-            setCameraActive(false);
-            stopCameraStream();
-            onQrDecoded(decoded, 'CAMERA');
-            return;
-          }
-          rafId = requestAnimationFrame(tick);
-        };
-        rafId = requestAnimationFrame(tick);
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Unable to access camera. Check browser permissions or upload a QR image instead.';
-        setCameraError(msg);
-        setCameraActive(false);
-      }
-    }
-
-    startCamera();
-
-    return () => {
-      mounted = false;
-      cancelAnimationFrame(rafId);
-      stopCameraStream();
-    };
-  }, [cameraActive, onQrDecoded]);
-
-  function stopCameraStream() {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-  }
 
   async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     setUploadError(null);
@@ -139,8 +86,9 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({ onQrDecoded }) => {
         );
         return;
       }
-      onQrDecoded(decoded, 'GALLERY');
-    } catch {
+      onQrDecoded(decoded, 'UPLOAD');
+    } catch (err) {
+      console.warn('Failed to decode uploaded QR image:', err);
       setUploadError('Could not read the selected file. Please choose a PNG, JPG, or WebP image.');
     }
   }
@@ -149,7 +97,7 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({ onQrDecoded }) => {
     e.preventDefault();
     const cleaned = manualInput.trim();
     if (!cleaned) return;
-    onQrDecoded(cleaned, 'SAMPLE');
+    onQrDecoded(cleaned, 'UPLOAD');
   }
 
   return (
@@ -193,7 +141,7 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({ onQrDecoded }) => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCameraActive(false)}
+                  onClick={stopScanning}
                   className="absolute bottom-3 right-3 shield-pill-btn bg-white text-[#141413] px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 min-h-[44px]"
                 >
                   <CameraOff className="w-4 h-4" aria-hidden="true" />
@@ -228,7 +176,7 @@ export const ScannerPanel: React.FC<ScannerPanelProps> = ({ onQrDecoded }) => {
                   if (!cameraRationaleOpen) {
                     setCameraRationaleOpen(true);
                   } else {
-                    setCameraActive(true);
+                    startScanning();
                   }
                 }}
                 className="shield-pill-btn bg-[#FF4081] text-white px-5 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 min-h-[48px] whitespace-nowrap shrink-0"

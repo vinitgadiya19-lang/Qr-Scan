@@ -3,9 +3,12 @@ import {
   ArrowLeft,
   Ban,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   CreditCard,
   ExternalLink,
+  Info,
   Link2,
   Lock,
   ShieldAlert,
@@ -15,21 +18,30 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { PAYMENT_EDUCATION_BANNER } from '../domain/analyzers/paymentAnalyzer';
+import { RiskThresholds, ShieldWording } from '../domain/constants';
 import {
   AnalysisResult,
   FindingSeverity,
   RiskLevel,
+  RuleResult,
+  RuleStatus,
   SignalRating,
   WifiEnvironmentScan,
 } from '../domain/models';
-import { buildThreatContext } from '../domain/useCases';
+import {
+  buildThreatContext,
+  formatActionReadyMessage,
+  formatScanSourceLabel,
+  sortRuleResults,
+} from '../domain/useCases';
 import { FamilyModeCard } from './FamilyModeCard';
 import { ThreatScoreGauge } from './ThreatScoreGauge';
 
 interface SafetyScorecardProps {
   result: AnalysisResult;
   familyMode: boolean;
+  checksExpanded: boolean;
+  onToggleChecksExpanded: () => void;
   onToggleFamilyMode: () => void;
   onScanAnother: () => void;
   onReanalyzeWifiEnv?: (env: WifiEnvironmentScan) => void;
@@ -59,11 +71,18 @@ const SEVERITY_CONFIG: Record<
     bg: 'bg-[#FFF9D6] dark:bg-[#2C2719]',
     Icon: TriangleAlert,
   },
+  INFO: {
+    label: 'Advisory note',
+    bg: 'bg-[#DCEBFE] dark:bg-[#1E2E42]',
+    Icon: Info,
+  },
 };
 
 export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
   result,
   familyMode,
+  checksExpanded,
+  onToggleChecksExpanded,
   onToggleFamilyMode,
   onScanAnother,
   onReanalyzeWifiEnv,
@@ -73,21 +92,7 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
 
   function handleProceedAction() {
     if (!result.actionAvailability.isAllowed) return;
-    if (result.parsed.kind === 'URL') {
-      setActionConfirmText(
-        `Verified below 50% threat score. Safe destination ready: ${result.parsed.normalizedUrl}`,
-      );
-    } else if (result.parsed.kind === 'PAYMENT') {
-      setActionConfirmText(
-        `Payment intent ready for your UPI app: ${result.parsed.payeeName ?? result.parsed.payeeAddress ?? 'Recipient'}`,
-      );
-    } else if (result.parsed.kind === 'WIFI') {
-      setActionConfirmText(
-        `Wi-Fi credentials ready to connect to "${result.parsed.ssid ?? 'Network'}" (${result.parsed.securityType}).`,
-      );
-    } else {
-      setActionConfirmText(`Content ready: ${result.rawContent}`);
-    }
+    setActionConfirmText(formatActionReadyMessage(result));
   }
 
   async function handleCopyRaw() {
@@ -95,8 +100,8 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
       await navigator.clipboard.writeText(result.rawContent);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Ignore clipboard failure
+    } catch (err) {
+      console.warn('Clipboard copy failed:', err);
     }
   }
 
@@ -142,9 +147,17 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
   const CategoryIcon =
     result.category === 'PAYMENT' ? CreditCard : result.category === 'WIFI' ? Wifi : Link2;
 
+  const ruleResults = sortRuleResults(result.ruleResults ?? []);
   const threatContext =
     result.threatContext ??
-    buildThreatContext(result.category, result.riskLevel, result.threatScore, result.findings);
+    buildThreatContext(
+      result.category,
+      result.riskLevel,
+      result.threatScore,
+      result.findings,
+      ruleResults,
+      result.source,
+    );
 
   return (
     <div className="space-y-6">
@@ -183,7 +196,7 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
               Payment Safety Reminder
             </h3>
             <p className="text-sm text-[#141413]/90 dark:text-[#F4EFE6]/90 mt-1 leading-relaxed">
-              {PAYMENT_EDUCATION_BANNER}
+              {ShieldWording.PAYMENT_EDUCATION_BANNER}
             </p>
           </div>
         </div>
@@ -199,7 +212,7 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-[#141413]/70 dark:text-[#F4EFE6]/70">
-                {result.category} · {result.source} scan ·{' '}
+                {result.category} · {formatScanSourceLabel(result.source)} ·{' '}
                 {new Date(result.timestamp).toLocaleTimeString([], {
                   hour: '2-digit',
                   minute: '2-digit',
@@ -254,7 +267,7 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
               </button>
               <span className="text-xs text-[#141413]/70 dark:text-[#F4EFE6]/70">
                 {result.actionAvailability.isAllowed
-                  ? 'Never auto-opened · Threat score below 50% threshold'
+                  ? `Never auto-opened · Threat score below ${RiskThresholds.DANGEROUS_MIN}% threshold`
                   : 'Action locked by QR Shield safety policy'}
               </span>
             </div>
@@ -288,8 +301,14 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
         </div>
       </div>
 
-      {/* Threat Context Summary: Plain-language reasoning & actionable security advice */}
-      <ThreatContextCard riskLevel={result.riskLevel} context={threatContext} />
+      {/* Why this scan... / Checks performed & actionable security advice */}
+      <ThreatContextCard
+        riskLevel={result.riskLevel}
+        context={threatContext}
+        ruleResults={ruleResults}
+        checksExpanded={checksExpanded}
+        onToggleChecksExpanded={onToggleChecksExpanded}
+      />
 
       {/* Category-Specific Parsed Inspection Details */}
       <CategoryBreakdownCard result={result} onReanalyzeWifiEnv={onReanalyzeWifiEnv} />
@@ -315,10 +334,10 @@ export const SafetyScorecard: React.FC<SafetyScorecardProps> = ({
             </div>
             <div>
               <div className="font-semibold text-base text-[#141413] dark:text-[#F4EFE6]">
-                No risk indicators detected
+                {ShieldWording.NO_KNOWN_THREATS}
               </div>
               <p className="text-sm text-[#141413]/80 dark:text-[#F4EFE6]/80 mt-0.5">
-                All local checks passed. Still verify the merchant or physical poster before acting.
+                {ShieldWording.NO_SCANNER_GUARANTEE}
               </p>
             </div>
           </div>
@@ -370,9 +389,38 @@ const THREAT_CONTEXT_STYLES: Record<
     Icon: TriangleAlert,
     iconColor: 'text-[#B45309] dark:text-[#FDE68A]',
   },
-  SAFE: {
+  LOW_RISK: {
     cardBg: 'bg-[#D9F7E8] dark:bg-[#1A3327]',
     Icon: ShieldCheck,
+    iconColor: 'text-[#15803D] dark:text-[#A7F3D0]',
+  },
+};
+
+const RULE_STATUS_UI: Record<
+  RuleStatus,
+  {
+    label: string;
+    badgeBg: string;
+    Icon: React.ComponentType<{ className?: string }>;
+    iconColor: string;
+  }
+> = {
+  FAILED: {
+    label: 'Failed',
+    badgeBg: 'bg-[#FCE1EE] text-[#881337] dark:bg-[#3E1D2B] dark:text-[#FECDD3]',
+    Icon: ShieldAlert,
+    iconColor: 'text-[#BE123C] dark:text-[#FECDD3]',
+  },
+  WARNING: {
+    label: 'Warning',
+    badgeBg: 'bg-[#FDF09E] text-[#78350F] dark:bg-[#3A3118] dark:text-[#FDE68A]',
+    Icon: TriangleAlert,
+    iconColor: 'text-[#B45309] dark:text-[#FDE68A]',
+  },
+  PASSED: {
+    label: 'Passed',
+    badgeBg: 'bg-[#D9F7E8] text-[#14532D] dark:bg-[#1A3327] dark:text-[#A7F3D0]',
+    Icon: CheckCircle2,
     iconColor: 'text-[#15803D] dark:text-[#A7F3D0]',
   },
 };
@@ -380,9 +428,15 @@ const THREAT_CONTEXT_STYLES: Record<
 const ThreatContextCard: React.FC<{
   riskLevel: RiskLevel;
   context: AnalysisResult['threatContext'];
-}> = ({ riskLevel, context }) => {
+  ruleResults: RuleResult[];
+  checksExpanded: boolean;
+  onToggleChecksExpanded: () => void;
+}> = ({ riskLevel, context, ruleResults, checksExpanded, onToggleChecksExpanded }) => {
   const style = THREAT_CONTEXT_STYLES[riskLevel];
   const ContextIcon = style.Icon;
+  const flaggedRules = ruleResults.filter((r) => r.status !== 'PASSED');
+  const passedRules = ruleResults.filter((r) => r.status === 'PASSED');
+  const visibleRules = checksExpanded ? ruleResults : flaggedRules;
 
   return (
     <section
@@ -395,7 +449,7 @@ const ThreatContextCard: React.FC<{
         </div>
         <div className="space-y-1.5 min-w-0">
           <div className="text-xs font-semibold text-[#141413]/70 dark:text-[#F4EFE6]/70">
-            Threat Context
+            Why this scan scored this way
           </div>
           <h3
             id="threat-context-heading"
@@ -408,6 +462,73 @@ const ThreatContextCard: React.FC<{
           </p>
         </div>
       </div>
+
+      {/* Checks Performed List */}
+      {ruleResults.length > 0 && (
+        <div className="rounded-xl border border-[#141413]/20 dark:border-white/15 bg-white/85 dark:bg-[#18161D] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[#141413]/85 dark:text-[#F4EFE6]/85">
+              Checks performed ({ruleResults.length})
+            </div>
+            {passedRules.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={checksExpanded}
+                onClick={onToggleChecksExpanded}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#141413]/25 dark:border-white/25 bg-[#FDF9EE] dark:bg-[#24212C] text-xs font-semibold text-[#141413] dark:text-[#F4EFE6] hover:bg-[#FDF09E] dark:hover:bg-[#3A3118] transition-colors min-h-[36px]"
+              >
+                <span>
+                  {checksExpanded
+                    ? `Hide passed checks (${passedRules.length})`
+                    : `Show all checks (${passedRules.length} passed)`}
+                </span>
+                {checksExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </div>
+
+          {visibleRules.length > 0 ? (
+            <ul className="divide-y divide-[#141413]/10 dark:divide-white/10">
+              {visibleRules.map((rule) => {
+                const statusStyle = RULE_STATUS_UI[rule.status];
+                const StatusIcon = statusStyle.Icon;
+                return (
+                  <li key={rule.ruleId} className="py-2.5 first:pt-1 last:pb-1 flex items-start gap-3">
+                    <StatusIcon
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${statusStyle.iconColor}`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-[#141413] dark:text-[#F4EFE6]">
+                          {rule.title}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${statusStyle.badgeBg}`}
+                        >
+                          {statusStyle.label}
+                          {rule.penalty > 0 ? ` (+${rule.penalty})` : ''}
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-[#141413]/80 dark:text-[#F4EFE6]/80 leading-relaxed">
+                        {rule.explanation}
+                      </p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-xs sm:text-sm text-[#141413]/75 dark:text-[#F4EFE6]/75">
+              {ShieldWording.NO_KNOWN_THREATS} Expand above to inspect all {passedRules.length} checks performed.
+            </p>
+          )}
+        </div>
+      )}
 
       {context.actionableAdvice.length > 0 && (
         <div className="rounded-xl border border-[#141413]/20 dark:border-white/15 bg-white/85 dark:bg-[#18161D] p-4 space-y-2.5">
@@ -544,7 +665,7 @@ const CategoryBreakdownCard: React.FC<CategoryBreakdownProps> = ({
             {onReanalyzeWifiEnv && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <span className="text-xs font-medium text-[#141413]/70 dark:text-[#F4EFE6]/70">
-                  Simulate Android WifiManager scan:
+                  Simulate nearby Wi-Fi scan:
                 </span>
                 {SIGNAL_OPTIONS.map((opt) => (
                   <button
@@ -557,7 +678,7 @@ const CategoryBreakdownCard: React.FC<CategoryBreakdownProps> = ({
                         evilTwinDetected: opt.evilTwin,
                         nearbySecurityMismatch: opt.mismatch,
                         permissionGranted: true,
-                        note: `Simulated WifiManager result: ${opt.label}`,
+                        note: `Simulated nearby scan result: ${opt.label}`,
                       })
                     }
                     className="px-3 py-1.5 rounded-lg border border-[#141413]/25 dark:border-white/25 bg-[#FDF9EE] dark:bg-[#24212C] text-xs font-semibold text-[#141413] dark:text-[#F4EFE6] hover:bg-[#FDF09E] dark:hover:bg-[#3A3118] transition-colors min-h-[36px]"

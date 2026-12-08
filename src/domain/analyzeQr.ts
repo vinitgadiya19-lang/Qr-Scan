@@ -1,5 +1,6 @@
 import {
   AnalysisResult,
+  RuleResult,
   ScanSource,
   ThreatFinding,
   WifiEnvironmentScan,
@@ -10,6 +11,7 @@ import {
   classifyQr,
   determineActionAvailability,
   determineRiskLevel,
+  sortRuleResults,
 } from './useCases';
 import { analyzePaymentQr } from './analyzers/paymentAnalyzer';
 import { analyzeOtherQr } from './analyzers/urlAndOtherAnalyzer';
@@ -24,6 +26,7 @@ export function analyzeQrCode(
   const category = classifyQr(trimmed);
 
   let findings: ThreatFinding[] = [];
+  let ruleResults: RuleResult[] = [];
   let summary = trimmed;
   let parsed: AnalysisResult['parsed'];
   let resolvedWifiEnv: WifiEnvironmentScan | undefined;
@@ -32,23 +35,34 @@ export function analyzeQrCode(
     const res = analyzePaymentQr(trimmed);
     parsed = res.parsed;
     findings = res.findings;
+    ruleResults = res.ruleResults;
     summary = res.summary;
   } else if (category === 'WIFI') {
     const res = analyzeWifiQr(trimmed, wifiEnvironment);
     parsed = res.parsed;
     findings = res.findings;
+    ruleResults = res.ruleResults;
     summary = res.summary;
     resolvedWifiEnv = res.wifiEnvironment;
   } else {
     const res = analyzeOtherQr(trimmed);
     parsed = res.parsed;
     findings = res.findings;
+    ruleResults = res.ruleResults;
     summary = res.summary;
   }
 
+  const sortedRules = sortRuleResults(ruleResults);
   const threatScore = calculateSafetyScore(findings);
   const riskLevel = determineRiskLevel(threatScore);
-  const threatContext = buildThreatContext(category, riskLevel, threatScore, findings);
+  const threatContext = buildThreatContext(
+    category,
+    riskLevel,
+    threatScore,
+    findings,
+    sortedRules,
+    source,
+  );
   const actionAvailability = determineActionAvailability(category, threatScore);
 
   return {
@@ -61,6 +75,7 @@ export function analyzeQrCode(
     threatScore,
     riskLevel,
     findings,
+    ruleResults: sortedRules,
     threatContext,
     actionAvailability,
     wifiEnvironment: resolvedWifiEnv,

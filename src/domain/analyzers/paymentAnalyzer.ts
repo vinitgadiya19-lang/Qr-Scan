@@ -1,60 +1,11 @@
-import { PaymentQrData, ThreatFinding, ThreatRule } from '../models';
-
-export const PAYMENT_EDUCATION_BANNER =
-  'Scanning a QR code is only for SENDING money. You never need to scan a QR code to RECEIVE money. If someone asks you to scan a QR to receive money, it is a scam.';
-
-const KNOWN_UPI_HANDLES = new Set([
-  'okicici',
-  'oksbi',
-  'okaxis',
-  'okhdfcbank',
-  'ybl',
-  'ibl',
-  'axl',
-  'paytm',
-  'ptyes',
-  'ptaxis',
-  'ptsbi',
-  'pthdfc',
-  'upi',
-  'sbi',
-  'icici',
-  'hdfcbank',
-  'apl',
-  'rapl',
-  'ikwik',
-  'freecharge',
-  'jupiteraxis',
-  'slice',
-  'fam',
-  'naviaxis',
-  'pingpay',
-  'waicici',
-  'wahdfcbank',
-  'wasbi',
-  'waaxis',
-]);
-
-const SCAM_NOTE_KEYWORDS = [
-  'receive',
-  'claim',
-  'reward',
-  'lottery',
-  'prize',
-  'winner',
-  'cashback',
-  'refund',
-  'urgent',
-  'kyc',
-  'verify',
-  'bonus',
-  'gift',
-  'collect',
-  'credited',
-];
-
-const HIGH_AMOUNT_WARNING = 5000;
-const CRITICAL_AMOUNT_WARNING = 20000;
+import {
+  KNOWN_UPI_HANDLES,
+  PenaltyWeights,
+  SCAM_NOTE_KEYWORDS,
+  UPI_CRITICAL_AMOUNT_WARNING,
+  UPI_HIGH_AMOUNT_WARNING,
+} from '../constants';
+import { PaymentQrData, RuleResult, ThreatFinding, ThreatRule } from '../models';
 
 export function parsePaymentQr(rawInput: string): PaymentQrData {
   const trimmed = rawInput.trim();
@@ -144,13 +95,19 @@ export function parsePaymentQr(rawInput: string): PaymentQrData {
 function decodeSafe(value: string): string {
   try {
     return decodeURIComponent(value.replace(/\+/g, ' '));
-  } catch {
+  } catch (err) {
+    console.warn('Malformed percent encoding in UPI parameter:', err);
     return value;
   }
 }
 
+function findingToStatus(finding: ThreatFinding): RuleResult['status'] {
+  return finding.severity === 'CRITICAL' || finding.severity === 'HIGH' ? 'FAILED' : 'WARNING';
+}
+
 const MalformedUpiRule: ThreatRule<PaymentQrData> = {
   id: 'upi_malformed',
+  ruleName: 'UPI parameter format',
   evaluate(data) {
     if (!data.isMalformed) return null;
     return {
@@ -159,13 +116,32 @@ const MalformedUpiRule: ThreatRule<PaymentQrData> = {
       explanation:
         'This payment QR has missing, invalid, or tampered UPI fields. Legitimate merchant codes follow the standard UPI format with a valid payee ID.',
       severity: 'HIGH',
-      points: 35,
+      points: PenaltyWeights.UPI_MALFORMED,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: 'UPI parameters are missing or malformed',
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `payee ID ${data.payeeAddress ?? 'unknown'} follows standard UPI syntax`,
+      penalty: 0,
     };
   },
 };
 
 const MissingPayeeNameRule: ThreatRule<PaymentQrData> = {
   id: 'upi_missing_payee_name',
+  ruleName: 'Payee name check',
   evaluate(data) {
     if (data.payeeName && data.payeeName.trim().length > 0) return null;
     return {
@@ -174,13 +150,32 @@ const MissingPayeeNameRule: ThreatRule<PaymentQrData> = {
       explanation:
         'No business or recipient name is shown in the QR code, making it harder to confirm who receives your money.',
       severity: 'MEDIUM',
-      points: 18,
+      points: PenaltyWeights.UPI_MISSING_PAYEE_NAME,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: 'no recipient name is included in the payment QR',
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `recipient name "${data.payeeName}" is present`,
+      penalty: 0,
     };
   },
 };
 
 const UnknownUpiHandleRule: ThreatRule<PaymentQrData> = {
   id: 'upi_unknown_handle',
+  ruleName: 'UPI bank handle',
   evaluate(data) {
     if (!data.payeeAddress || !data.payeeAddress.includes('@')) return null;
     const handle = data.payeeAddress.split('@')[1]?.toLowerCase() ?? '';
@@ -191,13 +186,33 @@ const UnknownUpiHandleRule: ThreatRule<PaymentQrData> = {
       explanation:
         'The bank handle after "@" is not one of the common verified UPI payment provider handles. Verify the recipient carefully before paying.',
       severity: 'MEDIUM',
-      points: 16,
+      points: PenaltyWeights.UPI_UNKNOWN_HANDLE,
+    };
+  },
+  describeCheck(data, finding) {
+    const handle = data.payeeAddress?.split('@')[1] ?? 'missing';
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `@${handle} is not in the common verified UPI handle list`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `@${handle} matches a recognized UPI provider suffix`,
+      penalty: 0,
     };
   },
 };
 
 const PayeeNameMismatchRule: ThreatRule<PaymentQrData> = {
   id: 'upi_name_handle_mismatch',
+  ruleName: 'Name vs UPI ID match',
   evaluate(data) {
     if (!data.payeeAddress || !data.payeeName) return null;
     const localPart = data.payeeAddress.split('@')[0]?.toLowerCase() ?? '';
@@ -214,13 +229,32 @@ const PayeeNameMismatchRule: ThreatRule<PaymentQrData> = {
       title: 'Payee name does not match UPI ID',
       explanation: `The displayed name "${data.payeeName}" does not resemble the UPI ID "${data.payeeAddress}". Scammers often spoof merchant names over personal accounts.`,
       severity: 'MEDIUM',
-      points: 20,
+      points: PenaltyWeights.UPI_NAME_MISMATCH,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `"${data.payeeName}" does not match ID "${data.payeeAddress}"`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'recipient name and UPI ID show no mismatch',
+      penalty: 0,
     };
   },
 };
 
 const PreFilledAmountRule: ThreatRule<PaymentQrData> = {
   id: 'upi_prefilled_amount',
+  ruleName: 'Pre-filled amount',
   evaluate(data) {
     if (data.numericAmount === null) return null;
     const curr = data.currency ?? 'INR';
@@ -230,28 +264,69 @@ const PreFilledAmountRule: ThreatRule<PaymentQrData> = {
       explanation:
         'This QR automatically locks in a payment amount. Confirm that you actually intend to pay this exact sum before authorizing.',
       severity: 'LOW',
-      points: 10,
+      points: PenaltyWeights.UPI_PREFILLED_AMOUNT,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `QR pre-fills ${data.currency ?? 'INR'} ${data.numericAmount?.toLocaleString()}`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'no locked payment amount is pre-filled',
+      penalty: 0,
     };
   },
 };
 
 const HighAmountRule: ThreatRule<PaymentQrData> = {
   id: 'upi_high_amount',
+  ruleName: 'Amount threshold',
   evaluate(data) {
-    if (data.numericAmount === null || data.numericAmount < HIGH_AMOUNT_WARNING) return null;
-    const isCritical = data.numericAmount >= CRITICAL_AMOUNT_WARNING;
+    if (data.numericAmount === null || data.numericAmount < UPI_HIGH_AMOUNT_WARNING) return null;
+    const isCritical = data.numericAmount >= UPI_CRITICAL_AMOUNT_WARNING;
     return {
       id: 'upi_high_amount',
       title: isCritical ? 'Very high requested payment amount' : 'High requested payment amount',
       explanation: `The QR requests ${data.currency ?? 'INR'} ${data.numericAmount.toLocaleString()}. Large pre-filled QR transfers are common in advance-fee and refund scams.`,
       severity: isCritical ? 'HIGH' : 'MEDIUM',
-      points: isCritical ? 30 : 18,
+      points: isCritical ? PenaltyWeights.UPI_CRITICAL_AMOUNT : PenaltyWeights.UPI_HIGH_AMOUNT,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `requested amount ${data.currency ?? 'INR'} ${data.numericAmount?.toLocaleString()} exceeds high-value check`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation:
+        data.numericAmount !== null
+          ? `${data.currency ?? 'INR'} ${data.numericAmount.toLocaleString()} is below high-risk thresholds`
+          : 'no high-value transfer requested',
+      penalty: 0,
     };
   },
 };
 
 const UrgencyRewardNoteRule: ThreatRule<PaymentQrData> = {
   id: 'upi_scam_note_keywords',
+  ruleName: 'Payment note wording',
   evaluate(data) {
     if (!data.note) return null;
     const lowerNote = data.note.toLowerCase();
@@ -262,7 +337,27 @@ const UrgencyRewardNoteRule: ThreatRule<PaymentQrData> = {
       title: 'Suspicious reward or urgency wording in note',
       explanation: `The payment note contains lure words (${matched.slice(0, 3).join(', ')}). Remember: scanning a QR NEVER sends money into your account.`,
       severity: 'CRITICAL',
-      points: 45,
+      points: PenaltyWeights.UPI_SCAM_NOTE,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `note "${data.note}" contains scam lure keywords`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: data.note
+        ? `note "${data.note}" contains no reward or urgency lures`
+        : 'no suspicious payment note text present',
+      penalty: 0,
     };
   },
 };
@@ -280,17 +375,24 @@ export const PAYMENT_RULES: ThreatRule<PaymentQrData>[] = [
 export function analyzePaymentQr(rawInput: string): {
   parsed: PaymentQrData;
   findings: ThreatFinding[];
+  ruleResults: RuleResult[];
   summary: string;
 } {
   const parsed = parsePaymentQr(rawInput);
-  const findings = PAYMENT_RULES.map((rule) => rule.evaluate(parsed)).filter(
-    (finding): finding is ThreatFinding => finding !== null,
-  );
+  const findings: ThreatFinding[] = [];
+  const ruleResults: RuleResult[] = [];
+
+  for (const rule of PAYMENT_RULES) {
+    const finding = rule.evaluate(parsed);
+    if (finding) findings.push(finding);
+    ruleResults.push(rule.describeCheck(parsed, finding));
+  }
+
   const who = parsed.payeeName || parsed.payeeAddress || 'Unknown recipient';
   const amtPart =
     parsed.numericAmount !== null
       ? ` · ${parsed.currency ?? 'INR'} ${parsed.numericAmount.toLocaleString()}`
       : '';
   const summary = `Pay ${who}${amtPart}`;
-  return { parsed, findings, summary };
+  return { parsed, findings, ruleResults, summary };
 }

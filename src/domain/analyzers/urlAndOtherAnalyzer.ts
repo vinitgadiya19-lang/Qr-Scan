@@ -1,107 +1,23 @@
 import {
+  EXECUTABLE_EXTENSIONS,
+  OPEN_REDIRECT_KEYS,
+  PLATFORM_CREDENTIAL_KEYWORDS,
+  PLATFORM_DOWNLOAD_EXTENSIONS,
+  PHISHING_KEYWORDS,
+  PenaltyWeights,
+  SHORTENER_DOMAINS,
+  SUSPICIOUS_TLDS,
+  TRUSTED_BRANDS,
+} from '../constants';
+import {
   GenericQrData,
   GenericSubtype,
+  RuleResult,
   ThreatFinding,
   ThreatRule,
   UrlQrData,
 } from '../models';
-
-const SHORTENER_DOMAINS = new Set([
-  'bit.ly',
-  'tinyurl.com',
-  't.co',
-  'goo.gl',
-  'rb.gy',
-  'is.gd',
-  'cutt.ly',
-  'ow.ly',
-  'shorturl.at',
-  'rebrand.ly',
-  'tiny.cc',
-  'bl.ink',
-  'buff.ly',
-]);
-
-const SUSPICIOUS_TLDS = new Set([
-  'xyz',
-  'top',
-  'tk',
-  'ml',
-  'ga',
-  'cf',
-  'gq',
-  'zip',
-  'mov',
-  'click',
-  'loan',
-  'work',
-  'support',
-  'cam',
-  'cfd',
-  'sbs',
-  'buzz',
-]);
-
-const TRUSTED_BRANDS = [
-  'google',
-  'paypal',
-  'amazon',
-  'microsoft',
-  'apple',
-  'netflix',
-  'instagram',
-  'facebook',
-  'whatsapp',
-  'hdfcbank',
-  'icicibank',
-  'sbi',
-  'paytm',
-  'phonepe',
-];
-
-const PHISHING_KEYWORDS = [
-  'login',
-  'signin',
-  'verify',
-  'update',
-  'secure',
-  'bank',
-  'reward',
-  'kyc',
-  'wallet',
-  'suspend',
-  'confirm',
-  'prize',
-  'refund',
-  'claim',
-  'account',
-];
-
-const OPEN_REDIRECT_KEYS = new Set([
-  'redirect',
-  'redirect_uri',
-  'redirect_url',
-  'next',
-  'url',
-  'return',
-  'returnurl',
-  'dest',
-  'destination',
-  'goto',
-  'continue',
-]);
-
-const EXECUTABLE_EXTENSIONS = [
-  '.apk',
-  '.exe',
-  '.bat',
-  '.msi',
-  '.dmg',
-  '.scr',
-  '.sh',
-  '.vbs',
-  '.jar',
-];
+import { matchUserContentPlatform } from './userContentPlatforms';
 
 export function isUrlLike(rawInput: string): boolean {
   const trimmed = rawInput.trim();
@@ -128,17 +44,18 @@ export function parseUrlQr(rawInput: string): UrlQrData {
       pathname: parsed.pathname,
       queryParams,
     };
-  } catch {
-    return {
-      kind: 'URL',
-      raw: trimmed,
-      normalizedUrl: trimmed,
-      protocol: /^http:/i.test(trimmed) ? 'http' : 'https',
-      host: trimmed.split('/')[0]?.toLowerCase() ?? trimmed,
-      pathname: '/',
-      queryParams: {},
-    };
-  }
+    } catch (err) {
+      console.warn('URL parsing fell back to string split:', err);
+      return {
+        kind: 'URL',
+        raw: trimmed,
+        normalizedUrl: trimmed,
+        protocol: /^http:/i.test(trimmed) ? 'http' : 'https',
+        host: trimmed.split('/')[0]?.toLowerCase() ?? trimmed,
+        pathname: '/',
+        queryParams: {},
+      };
+    }
 }
 
 export function parseGenericQr(rawInput: string): GenericQrData {
@@ -184,8 +101,78 @@ export function parseGenericQr(rawInput: string): GenericQrData {
   };
 }
 
-const UrlShortenerRule: ThreatRule<UrlQrData> = {
+function findingToStatus(finding: ThreatFinding): RuleResult['status'] {
+  return finding.severity === 'CRITICAL' || finding.severity === 'HIGH' ? 'FAILED' : 'WARNING';
+}
+
+export const UserContentHostingRule: ThreatRule<UrlQrData> = {
+  id: 'url_user_content_platform',
+  ruleName: 'Platform check',
+  evaluate(data) {
+    const platform = matchUserContentPlatform(data.host);
+    if (!platform) return null;
+
+    const lowerPath = data.pathname.toLowerCase();
+    const queryStr = Object.entries(data.queryParams)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&')
+      .toLowerCase();
+    const pathAndQuery = `${lowerPath}?${queryStr}`;
+
+    const hasDownloadPattern =
+      lowerPath.includes('/releases/download/') ||
+      lowerPath.includes('/raw/') ||
+      PLATFORM_DOWNLOAD_EXTENSIONS.some((ext) => lowerPath.endsWith(ext));
+
+    const hasCredentialPattern = PLATFORM_CREDENTIAL_KEYWORDS.some((kw) =>
+      pathAndQuery.includes(kw),
+    );
+
+    let points: number = PenaltyWeights.PLATFORM_BASE;
+    const extras: string[] = [];
+    if (hasDownloadPattern) {
+      points += PenaltyWeights.PLATFORM_DOWNLOAD;
+      extras.push('direct file download or release path');
+    }
+    if (hasCredentialPattern) {
+      points += PenaltyWeights.PLATFORM_CREDENTIAL;
+      extras.push('login or credential wording in the link');
+    }
+
+    const extraNote =
+      extras.length > 0 ? ` Additional risk detected: ${extras.join(' and ')}.` : '';
+
+    return {
+      id: this.id,
+      title: `User-published content on ${platform.displayName}`,
+      explanation: `This link points to ${platform.displayName}, where anyone can publish content. The platform itself is legitimate, but the page owner is unknown, so verify who shared this QR.${extraNote}`,
+      severity: extras.length > 0 ? 'MEDIUM' : 'INFO',
+      points,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: 'WARNING',
+        explanation: `anyone can publish on ${data.host}`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `${data.host} is not a shared user-content platform`,
+      penalty: 0,
+    };
+  },
+};
+
+export const UrlShortenerRule: ThreatRule<UrlQrData> = {
   id: 'url_shortener',
+  ruleName: 'URL shortener',
   evaluate(data) {
     if (!SHORTENER_DOMAINS.has(data.host)) return null;
     return {
@@ -194,13 +181,32 @@ const UrlShortenerRule: ThreatRule<UrlQrData> = {
       explanation:
         'Shortened links conceal the real destination website until after you tap them, a common trick in QR phishing.',
       severity: 'MEDIUM',
-      points: 26,
+      points: PenaltyWeights.URL_SHORTENER,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `${data.host} hides the final destination behind a shortener`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `${data.host} is not a shortener`,
+      penalty: 0,
     };
   },
 };
 
-const CleartextHttpRule: ThreatRule<UrlQrData> = {
+export const CleartextHttpRule: ThreatRule<UrlQrData> = {
   id: 'url_cleartext_http',
+  ruleName: 'HTTPS',
   evaluate(data) {
     if (data.protocol !== 'http') return null;
     return {
@@ -209,13 +215,32 @@ const CleartextHttpRule: ThreatRule<UrlQrData> = {
       explanation:
         'This link uses plain HTTP instead of encrypted HTTPS. Data sent or viewed on this site can be intercepted or modified.',
       severity: 'MEDIUM',
-      points: 24,
+      points: PenaltyWeights.URL_CLEARTEXT_HTTP,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: 'the link uses unencrypted HTTP instead of HTTPS',
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'the link uses an encrypted connection',
+      penalty: 0,
     };
   },
 };
 
-const IpAddressHostRule: ThreatRule<UrlQrData> = {
+export const IpAddressHostRule: ThreatRule<UrlQrData> = {
   id: 'url_ip_host',
+  ruleName: 'IP address host',
   evaluate(data) {
     const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(data.host);
     const isIpv6 = data.host.startsWith('[') || data.host.includes(':');
@@ -226,13 +251,32 @@ const IpAddressHostRule: ThreatRule<UrlQrData> = {
       explanation:
         'Legitimate services use domain names. Linking directly to a numeric IP address is a strong indicator of phishing or malware hosting.',
       severity: 'HIGH',
-      points: 35,
+      points: PenaltyWeights.URL_IP_HOST,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `${data.host} is a raw numeric IP address instead of a domain`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `${data.host} uses a standard domain name`,
+      penalty: 0,
     };
   },
 };
 
-const PunycodeHomographRule: ThreatRule<UrlQrData> = {
+export const PunycodeHomographRule: ThreatRule<UrlQrData> = {
   id: 'url_punycode',
+  ruleName: 'Domain characters',
   evaluate(data) {
     const hasPunycode = data.host.includes('xn--') || /[^\x00-\x7F]/.test(data.host);
     if (!hasPunycode) return null;
@@ -242,13 +286,32 @@ const PunycodeHomographRule: ThreatRule<UrlQrData> = {
       explanation:
         'This domain uses special encoded characters ("xn--") that can visually mimic famous brand names to trick you.',
       severity: 'HIGH',
-      points: 40,
+      points: PenaltyWeights.URL_PUNYCODE,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `${data.host} contains punycode or non-ASCII homograph characters`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'no lookalike characters found',
+      penalty: 0,
     };
   },
 };
 
-const SuspiciousTldRule: ThreatRule<UrlQrData> = {
+export const SuspiciousTldRule: ThreatRule<UrlQrData> = {
   id: 'url_suspicious_tld',
+  ruleName: 'Top-level domain',
   evaluate(data) {
     const parts = data.host.split('.');
     const tld = parts[parts.length - 1] ?? '';
@@ -258,13 +321,34 @@ const SuspiciousTldRule: ThreatRule<UrlQrData> = {
       title: `High-risk top-level domain (.${tld})`,
       explanation: `Domains ending in .${tld} are disproportionately abused for disposable phishing campaigns.`,
       severity: 'MEDIUM',
-      points: 20,
+      points: PenaltyWeights.URL_SUSPICIOUS_TLD,
+    };
+  },
+  describeCheck(data, finding) {
+    const parts = data.host.split('.');
+    const tld = parts[parts.length - 1] ?? '';
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `.${tld} is commonly used for disposable phishing sites`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `.${tld} is not on the high-abuse TLD list`,
+      penalty: 0,
     };
   },
 };
 
-const ExcessiveSubdomainsRule: ThreatRule<UrlQrData> = {
+export const ExcessiveSubdomainsRule: ThreatRule<UrlQrData> = {
   id: 'url_excessive_subdomains',
+  ruleName: 'Subdomain depth',
   evaluate(data) {
     const labels = data.host.split('.').filter(Boolean);
     if (labels.length <= 4) return null;
@@ -273,7 +357,26 @@ const ExcessiveSubdomainsRule: ThreatRule<UrlQrData> = {
       title: 'Unusually deep subdomain chain',
       explanation: `This host has ${labels.length} domain segments, often used to push trusted-sounding brand names to the left while hiding the real domain at the end.`,
       severity: 'MEDIUM',
-      points: 18,
+      points: PenaltyWeights.URL_EXCESSIVE_SUBDOMAINS,
+    };
+  },
+  describeCheck(data, finding) {
+    const count = data.host.split('.').filter(Boolean).length;
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `${data.host} has ${count} nested domain levels`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `${data.host} has a normal subdomain depth (${count} labels)`,
+      penalty: 0,
     };
   },
 };
@@ -293,8 +396,9 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n];
 }
 
-const BrandLookalikeRule: ThreatRule<UrlQrData> = {
+export const BrandLookalikeRule: ThreatRule<UrlQrData> = {
   id: 'url_brand_lookalike',
+  ruleName: 'Brand lookalike check',
   evaluate(data) {
     const labels = data.host.split('.');
     const sld = labels.length >= 2 ? labels[labels.length - 2] : data.host;
@@ -316,16 +420,35 @@ const BrandLookalikeRule: ThreatRule<UrlQrData> = {
           title: `Possible brand impersonation ("${sld}" vs "${brand}")`,
           explanation: `The domain "${data.host}" closely imitates "${brand}". Typosquatting domains are built to steal passwords or banking details.`,
           severity: 'CRITICAL',
-          points: 45,
+          points: PenaltyWeights.URL_BRAND_LOOKALIKE,
         };
       }
     }
     return null;
   },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `${data.host} closely imitates a well-known brand`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `no typosquatting detected on ${data.host}`,
+      penalty: 0,
+    };
+  },
 };
 
-const PhishingKeywordsRule: ThreatRule<UrlQrData> = {
+export const PhishingKeywordsRule: ThreatRule<UrlQrData> = {
   id: 'url_phishing_keywords',
+  ruleName: 'Phishing keywords',
   evaluate(data) {
     const target = `${data.host}${data.pathname}`.toLowerCase();
     const matched = PHISHING_KEYWORDS.filter((kw) => target.includes(kw));
@@ -337,13 +460,32 @@ const PhishingKeywordsRule: ThreatRule<UrlQrData> = {
       title: 'Phishing trigger words in link',
       explanation: `The link contains high-pressure terms (${matched.slice(0, 3).join(', ')}) frequently seen in credential-harvesting pages.`,
       severity: 'MEDIUM',
-      points: 20,
+      points: PenaltyWeights.URL_PHISHING_KEYWORDS,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `path "${data.pathname}" includes credential-harvesting terms`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'no high-pressure phishing keyword clusters in path',
+      penalty: 0,
     };
   },
 };
 
-const ObfuscatedLengthRule: ThreatRule<UrlQrData> = {
+export const ObfuscatedLengthRule: ThreatRule<UrlQrData> = {
   id: 'url_obfuscated_long',
+  ruleName: 'URL length & encoding',
   evaluate(data) {
     const percentCount = (data.raw.match(/%[0-9a-fA-F]{2}/g) ?? []).length;
     if (data.raw.length <= 140 && percentCount < 5) return null;
@@ -353,13 +495,32 @@ const ObfuscatedLengthRule: ThreatRule<UrlQrData> = {
       explanation:
         'Excessively long or percent-encoded URLs are often used to hide tracking payloads or mask redirects.',
       severity: 'LOW',
-      points: 12,
+      points: PenaltyWeights.URL_OBFUSCATED_LONG,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `URL is ${data.raw.length} characters or heavily percent-encoded`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `URL length (${data.raw.length} chars) is clean and readable`,
+      penalty: 0,
     };
   },
 };
 
-const AtSymbolRule: ThreatRule<UrlQrData> = {
+export const AtSymbolRule: ThreatRule<UrlQrData> = {
   id: 'url_at_symbol',
+  ruleName: 'Userinfo @ masking',
   evaluate(data) {
     const authority = data.raw.replace(/^https?:\/\//i, '').split('/')[0] ?? '';
     if (!authority.includes('@')) return null;
@@ -369,13 +530,32 @@ const AtSymbolRule: ThreatRule<UrlQrData> = {
       explanation:
         'Everything before "@" in a URL can be ignored by browsers while sending you to the site after "@", hiding the true destination.',
       severity: 'HIGH',
-      points: 35,
+      points: PenaltyWeights.URL_AT_SYMBOL,
+    };
+  },
+  describeCheck(_data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: 'authority section uses "@" to disguise the real host',
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'no deceptive "@" userinfo found in host',
+      penalty: 0,
     };
   },
 };
 
-const OpenRedirectRule: ThreatRule<UrlQrData> = {
+export const OpenRedirectRule: ThreatRule<UrlQrData> = {
   id: 'url_open_redirect',
+  ruleName: 'Open-redirect check',
   evaluate(data) {
     const entries = Object.entries(data.queryParams);
     const suspicious = entries.find(([key, val]) => {
@@ -388,13 +568,32 @@ const OpenRedirectRule: ThreatRule<UrlQrData> = {
       title: 'Open-redirect parameter detected',
       explanation: `The parameter "${suspicious[0]}" forwards you to another external link after landing, a common technique to abuse trusted domains.`,
       severity: 'MEDIUM',
-      points: 25,
+      points: PenaltyWeights.URL_OPEN_REDIRECT,
+    };
+  },
+  describeCheck(_data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: 'query parameter redirects onward to an external URL',
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'no external redirect parameters found',
+      penalty: 0,
     };
   },
 };
 
-const DirectExecutableRule: ThreatRule<UrlQrData> = {
+export const DirectExecutableRule: ThreatRule<UrlQrData> = {
   id: 'url_executable_download',
+  ruleName: 'Executable download',
   evaluate(data) {
     const lowerPath = data.pathname.toLowerCase();
     const matchedExt = EXECUTABLE_EXTENSIONS.find((ext) => lowerPath.endsWith(ext));
@@ -404,12 +603,31 @@ const DirectExecutableRule: ThreatRule<UrlQrData> = {
       title: `Direct app/executable download (${matchedExt})`,
       explanation: `This link points directly to an installable file (${matchedExt}). Installing apps outside official app stores via QR codes is a prime malware delivery method.`,
       severity: 'CRITICAL',
-      points: 55,
+      points: PenaltyWeights.URL_EXECUTABLE_DOWNLOAD,
+    };
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: `path "${data.pathname}" links directly to an installable file`,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: 'does not point directly to an executable or APK installer',
+      penalty: 0,
     };
   },
 };
 
 export const URL_RULES: ThreatRule<UrlQrData>[] = [
+  UserContentHostingRule,
   UrlShortenerRule,
   CleartextHttpRule,
   IpAddressHostRule,
@@ -426,6 +644,7 @@ export const URL_RULES: ThreatRule<UrlQrData>[] = [
 
 const GenericSuspiciousRule: ThreatRule<GenericQrData> = {
   id: 'generic_suspicious_payload',
+  ruleName: 'Payload content check',
   evaluate(data) {
     const lower = data.raw.toLowerCase();
     if (data.subtype === 'SMS' && /(otp|bank|kyc|prize|urgent|click)/i.test(lower)) {
@@ -435,7 +654,7 @@ const GenericSuspiciousRule: ThreatRule<GenericQrData> = {
         explanation:
           'This QR attempts to compose a text message with banking or reward terms. Never send unexpected automated SMS commands.',
         severity: 'HIGH',
-        points: 35,
+        points: PenaltyWeights.GENERIC_SUSPICIOUS_SMS,
       };
     }
     if (data.subtype === 'TEXT' && /https?:\/\//i.test(data.raw)) {
@@ -444,31 +663,55 @@ const GenericSuspiciousRule: ThreatRule<GenericQrData> = {
         title: 'Embedded link inside plain text',
         explanation: 'This text snippet contains an embedded link. Inspect it carefully before visiting.',
         severity: 'LOW',
-        points: 15,
+        points: PenaltyWeights.GENERIC_EMBEDDED_LINK,
       };
     }
     return null;
+  },
+  describeCheck(data, finding) {
+    if (finding) {
+      return {
+        ruleId: this.id,
+        title: this.ruleName,
+        status: findingToStatus(finding),
+        explanation: finding.title,
+        penalty: finding.points,
+      };
+    }
+    return {
+      ruleId: this.id,
+      title: this.ruleName,
+      status: 'PASSED',
+      explanation: `${data.subtype} payload contains no suspicious commands`,
+      penalty: 0,
+    };
   },
 };
 
 export function analyzeOtherQr(rawInput: string): {
   parsed: UrlQrData | GenericQrData;
   findings: ThreatFinding[];
+  ruleResults: RuleResult[];
   summary: string;
 } {
   if (isUrlLike(rawInput)) {
     const parsed = parseUrlQr(rawInput);
-    const findings = URL_RULES.map((rule) => rule.evaluate(parsed)).filter(
-      (finding): finding is ThreatFinding => finding !== null,
-    );
+    const findings: ThreatFinding[] = [];
+    const ruleResults: RuleResult[] = [];
+    for (const rule of URL_RULES) {
+      const finding = rule.evaluate(parsed);
+      if (finding) findings.push(finding);
+      ruleResults.push(rule.describeCheck(parsed, finding));
+    }
     const summary = `${parsed.host}${parsed.pathname !== '/' ? parsed.pathname : ''}`;
-    return { parsed, findings, summary };
+    return { parsed, findings, ruleResults, summary };
   }
 
   const parsed = parseGenericQr(rawInput);
   const genericFinding = GenericSuspiciousRule.evaluate(parsed);
   const findings = genericFinding ? [genericFinding] : [];
+  const ruleResults = [GenericSuspiciousRule.describeCheck(parsed, genericFinding)];
   const firstVal = Object.values(parsed.fields)[0] ?? parsed.raw;
   const summary = `${parsed.subtype}: ${firstVal.slice(0, 64)}`;
-  return { parsed, findings, summary };
+  return { parsed, findings, ruleResults, summary };
 }
