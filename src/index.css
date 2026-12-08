@@ -1,0 +1,123 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-serif: "Fraunces", Georgia, serif;
+    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #fdf9ee;
+    color: #141413;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    background-color: #141318;
+    color: #f4efe6;
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+}
+
+/* Editorial tactile card & button surfaces inspired by Flow & Hawa Saathi */
+.shield-card {
+  border: 1.5px solid #141413;
+  box-shadow: 0 3px 0 #141413;
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark .shield-card {
+  border: 1.5px solid rgba(244, 239, 230, 0.28);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.65);
+}
+
+.shield-card-interactive:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 #141413;
+}
+
+.dark .shield-card-interactive:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.8);
+}
+
+.shield-card-interactive:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #141413;
+}
+
+.shield-pill-btn {
+  border: 1.5px solid #141413;
+  box-shadow: 0 3px 0 #141413;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 140ms ease;
+}
+
+.dark .shield-pill-btn {
+  border: 1.5px solid rgba(244, 239, 230, 0.38);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.75);
+}
+
+.shield-pill-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 #141413;
+}
+
+.shield-pill-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #141413;
+}
+
+.shield-pill-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+
+.shield-icon-tile {
+  border: 1.5px solid #141413;
+  background-color: #ffffff;
+}
+
+.dark .shield-icon-tile {
+  border: 1.5px solid rgba(244, 239, 230, 0.25);
+  background-color: #24212c;
+}
+
+@keyframes scanBeam {
+  0%,
+  100% {
+    transform: translateY(0%);
+  }
+  50% {
+    transform: translateY(180px);
+  }
+}
+
+.animate-scan-beam {
+  animation: scanBeam 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-scan-beam {
+    animation: none;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "QR Shield",
+  "description": "Offline-first QR phishing, payment scam, and fake Wi-Fi detector with Safety Scorecard and plain-language Family Mode.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}
